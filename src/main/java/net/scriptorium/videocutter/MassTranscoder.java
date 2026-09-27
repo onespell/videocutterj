@@ -57,7 +57,8 @@ public class MassTranscoder {
 					System.out.println("processing " + filePathStr + " (" + Util.formatFileSize(srcFileSize) + ")...");
 					final ShallowMediaInfo info = Analysis.shallowMediaInfo(filePath);
 					final int finishMillis = info.getDurationMillis();
-					final String format = "MP4".equals(info.getFormat()) ? "HEVC" : info.getFormat();
+					// final String format = "MP4".equals(info.getFormat()) ? "HEVC" : info.getFormat();
+					final String format = info.getFormat();
 					final Path out = File.createTempFile("vc-mass-transcode-", ".tmp").toPath();
 					final File outFile = out.toFile();
 					try {

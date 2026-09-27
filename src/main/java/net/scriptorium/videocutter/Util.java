@@ -2,12 +2,14 @@ package net.scriptorium.videocutter;
 
 import net.scriptorium.videocutter.util.FileUtil;
 import org.apache.commons.lang3.StringUtils;
+import org.bytedeco.javacpp.BytePointer;
 import org.bytedeco.javacv.FFmpegLogCallback;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.bytedeco.ffmpeg.global.avutil.AV_LOG_WARNING;
+import static org.bytedeco.ffmpeg.global.avutil.setLogCallback;
 
 public class Util {
 
@@ -22,11 +24,25 @@ public class Util {
 	}
 
 	/**
+	 * Retained to prevent GC of the native callback trampoline.
+	 */
+	private static final FFmpegLogCallback FFMPEG_LOG_CALLBACK = new FFmpegLogCallback() {
+		@Override
+		public void call(final int level, final BytePointer message) {
+			final String msg = message == null || message.isNull() ? "" : message.getString();
+			if (msg.contains("Discarding excessive bitstream in packed xvid")) {
+				return; // suppress this noisy mpeg4 decoder warning
+			}
+			super.call(level, message);
+		}
+	};
+
+	/**
 	 * Suppress noisy JavaCV/FFmpeg info logs (e.g. rejected demuxer options for pixel_format).
 	 */
 	private static void ensureFfmpegLogging() {
-		FFmpegLogCallback.set();
 		FFmpegLogCallback.setLevel(AV_LOG_WARNING);
+		setLogCallback(FFMPEG_LOG_CALLBACK);
 	}
 
 	public static Path getConfPath() {
