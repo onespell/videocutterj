@@ -25,7 +25,7 @@ import java.util.Iterator;
 import java.util.Locale;
 
 import static net.scriptorium.videocutter.job.JobUtil.throwIfInterrupted;
-import static net.scriptorium.videocutter.job.execution.bytedeco.EncodeSettings.AUDIO_BITRATE;
+import static net.scriptorium.videocutter.job.execution.bytedeco.EncodeSettings.audioBitrate;
 import static net.scriptorium.videocutter.job.execution.bytedeco.EncodeSettings.audioCodecName;
 import static net.scriptorium.videocutter.job.execution.bytedeco.EncodeSettings.containerFormat;
 import static net.scriptorium.videocutter.job.execution.bytedeco.EncodeSettings.normalizeFormat;
@@ -201,7 +201,7 @@ public class JavacvUtil {
 		});
 		if (recorder.getAudioChannels() > 0) {
 			recorder.setSampleRate(grabber.getSampleRate() > 0 ? grabber.getSampleRate() : 48_000);
-			recorder.setAudioBitrate(AUDIO_BITRATE);
+			recorder.setAudioBitrate(audioBitrate(grabber.getAudioBitrate(), recorder.getAudioChannels()));
 			recorder.setAudioCodecName(audioCodecName(fmt));
 		}
 	}

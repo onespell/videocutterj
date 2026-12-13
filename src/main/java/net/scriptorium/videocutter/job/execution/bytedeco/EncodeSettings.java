@@ -4,7 +4,16 @@ import org.bytedeco.ffmpeg.avutil.AVDictionary;
 
 import java.util.Locale;
 
+import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_AAC;
+import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_AC3;
+import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_DTS;
+import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_EAC3;
 import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_HEVC;
+import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_MP3;
+import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_OPUS;
+import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_VORBIS;
+import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_WMAV1;
+import static org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_WMAV2;
 import static org.bytedeco.ffmpeg.global.avutil.av_dict_set;
 
 /**
@@ -18,7 +27,11 @@ public final class EncodeSettings {
 
 	public static final int CRF_HEVC_FALLBACK = 26;
 
-	public static final int AUDIO_BITRATE = 64_000;
+	private static final int AUDIO_BITRATE_MIN = 160_000;
+
+	private static final int AUDIO_BITRATE_PER_CHANNEL = 64_000;
+
+	private static final int AUDIO_BITRATE_MAX = 512_000;
 
 	public static final String PRESET = "medium";
 
@@ -34,6 +47,40 @@ public final class EncodeSettings {
 
 	public static String audioCodecName(final String format) {
 		return "wmv".equals(normalizeFormat(format)) ? "wmav2" : "aac";
+	}
+
+	/**
+	 * Target audio bitrate for re-encoding: 64 kbps per channel, at least 160 kbps, at most 512 kbps.
+	 * A known source bitrate caps the target so the result is never bloated beyond the original.
+	 */
+	public static int audioBitrate(final long sourceBitrate, final int channels) {
+		final int ch = Math.max(channels, 1);
+		final int target = Math.max(AUDIO_BITRATE_MIN, AUDIO_BITRATE_PER_CHANNEL * ch);
+		if (sourceBitrate <= 0) {
+			return Math.min(target, AUDIO_BITRATE_MAX);
+		}
+		return Math.min(Math.max(AUDIO_BITRATE_MIN, (int) Math.min(target, sourceBitrate)), AUDIO_BITRATE_MAX);
+	}
+
+	/**
+	 * Whether the target container can hold the source audio stream as is, so it can be copied
+	 * packet by packet instead of being decoded and re-encoded.
+	 */
+	public static boolean canCopyAudio(final int codecId, final String format) {
+		final String fmt = normalizeFormat(format);
+		return switch (fmt) {
+			case "mkv", "matroska" -> true;
+			case "avi" -> codecId == AV_CODEC_ID_AAC || codecId == AV_CODEC_ID_AC3
+					|| codecId == AV_CODEC_ID_EAC3 || codecId == AV_CODEC_ID_DTS
+					|| codecId == AV_CODEC_ID_MP3 || codecId == AV_CODEC_ID_WMAV1
+					|| codecId == AV_CODEC_ID_WMAV2;
+			case "webm" -> codecId == AV_CODEC_ID_VORBIS || codecId == AV_CODEC_ID_OPUS;
+			case "wmv" -> codecId == AV_CODEC_ID_WMAV1 || codecId == AV_CODEC_ID_WMAV2
+					|| codecId == AV_CODEC_ID_MP3;
+			case "mp4", "hevc" -> codecId == AV_CODEC_ID_AAC || codecId == AV_CODEC_ID_AC3
+					|| codecId == AV_CODEC_ID_EAC3 || codecId == AV_CODEC_ID_MP3;
+			default -> false;
+		};
 	}
 
 	public static String normalizeFormat(final String format) {

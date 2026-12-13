@@ -36,6 +36,7 @@ import static org.bytedeco.ffmpeg.global.avcodec.avcodec_find_decoder;
 import static org.bytedeco.ffmpeg.global.avcodec.avcodec_find_encoder_by_name;
 import static org.bytedeco.ffmpeg.global.avcodec.avcodec_free_context;
 import static org.bytedeco.ffmpeg.global.avcodec.avcodec_open2;
+import static org.bytedeco.ffmpeg.global.avcodec.avcodec_parameters_copy;
 import static org.bytedeco.ffmpeg.global.avcodec.avcodec_parameters_from_context;
 import static org.bytedeco.ffmpeg.global.avcodec.avcodec_parameters_to_context;
 import static org.bytedeco.ffmpeg.global.avcodec.avcodec_receive_frame;
@@ -181,6 +182,10 @@ public class Session implements AutoCloseable {
 	private boolean videoPastEnd;
 
 	private boolean audioEncFlushed;
+
+	private boolean audioCopy;
+
+	private long audioPtsOffset = AV_NOPTS_VALUE;
 
 	private static void freeFrame(final AVFrame frame) {
 		if (frame != null && !frame.isNull()) {
@@ -388,7 +393,11 @@ public class Session implements AutoCloseable {
 						break;
 					}
 				} else if (inIdx == audioInIdx) {
-					if (!decodeAudio(inPacket)) {
+					if (audioCopy) {
+						if (!copyAudioPacket(inPacket)) {
+							return false;
+						}
+					} else if (!decodeAudio(inPacket)) {
 						return false;
 					}
 				}
@@ -520,7 +529,26 @@ public class Session implements AutoCloseable {
 		return true;
 	}
 
+	private boolean openAudioCopy() {
+		audioCopy = true;
+		audioOut = avformat_new_stream(ofmt, null);
+		if (audioOut == null || audioOut.isNull()) {
+			return false;
+		}
+		if (avcodec_parameters_copy(audioOut.codecpar(), audioIn.codecpar()) < 0) {
+			return false;
+		}
+		audioOut.codecpar().codec_tag(0);
+		audioOut.time_base(audioIn.time_base());
+		audioOutIdx = videoOutIdx >= 0 ? 1 : 0;
+		return true;
+	}
+
 	private boolean openAudio(final ClipJob job) {
+		final String fmt = job.format() == null ? "" : job.format().toLowerCase(Locale.ROOT);
+		if (EncodeSettings.canCopyAudio(audioIn.codecpar().codec_id(), fmt)) {
+			return openAudioCopy();
+		}
 		final AVCodec decoder = avcodec_find_decoder(audioIn.codecpar().codec_id());
 		if (decoder == null || decoder.isNull()) {
 			LOG.warn("openAudio: decoder not found for codec_id={}", audioIn.codecpar().codec_id());
@@ -544,7 +572,6 @@ public class Session implements AutoCloseable {
 			return false;
 		}
 
-		final String fmt = job.format() == null ? "" : job.format().toLowerCase(Locale.ROOT);
 		final String codecName = audioCodecName(fmt);
 		final AVCodec encoder = avcodec_find_encoder_by_name(codecName);
 		if (encoder == null || encoder.isNull()) {
@@ -566,7 +593,8 @@ public class Session implements AutoCloseable {
 				audioDec.ch_layout(),
 				Math.max(audioDec.ch_layout().nb_channels(), 1),
 				audioInIdx);
-		audioEnc.bit_rate(EncodeSettings.AUDIO_BITRATE);
+		audioEnc.bit_rate(EncodeSettings.audioBitrate(
+				audioIn.codecpar().bit_rate(), audioDec.ch_layout().nb_channels()));
 		final AVRational tb = new AVRational();
 		tb.num(1);
 		tb.den(sampleRate);
@@ -732,7 +760,7 @@ public class Session implements AutoCloseable {
 			if (ret < 0) {
 				return false;
 			}
-			if (!writePacket(outPacket, videoEnc, videoOut, videoOutIdx)) {
+			if (!writePacket(outPacket, videoEnc.time_base(), videoOut, videoOutIdx)) {
 				return false;
 			}
 		}
@@ -763,6 +791,29 @@ public class Session implements AutoCloseable {
 				return false;
 			}
 		}
+	}
+
+	private boolean copyAudioPacket(final AVPacket packet) {
+		if (packet.pts() == AV_NOPTS_VALUE && packet.dts() == AV_NOPTS_VALUE) {
+			return true;
+		}
+		final long ts = packet.pts() != AV_NOPTS_VALUE ? packet.pts() : packet.dts();
+		final long packetUs = av_rescale_q(ts, audioIn.time_base(), timeBaseQ);
+		if (packetUs < startUs || packetUs > endUs) {
+			return true;
+		}
+		if (audioPtsOffset == AV_NOPTS_VALUE) {
+			audioPtsOffset = packet.pts() != AV_NOPTS_VALUE && packet.dts() != AV_NOPTS_VALUE
+					? Math.min(packet.pts(), packet.dts())
+					: ts;
+		}
+		if (packet.pts() != AV_NOPTS_VALUE) {
+			packet.pts(packet.pts() - audioPtsOffset);
+		}
+		if (packet.dts() != AV_NOPTS_VALUE) {
+			packet.dts(packet.dts() - audioPtsOffset);
+		}
+		return writePacket(packet, audioIn.time_base(), audioOut, audioOutIdx);
 	}
 
 	private boolean queueDecodedAudio() {
@@ -881,7 +932,7 @@ public class Session implements AutoCloseable {
 			if (ret < 0) {
 				return false;
 			}
-			if (!writePacket(outPacket, audioEnc, audioOut, audioOutIdx)) {
+			if (!writePacket(outPacket, audioEnc.time_base(), audioOut, audioOutIdx)) {
 				return false;
 			}
 		}
@@ -897,7 +948,7 @@ public class Session implements AutoCloseable {
 			if (ret < 0) {
 				return false;
 			}
-			if (!writePacket(outPacket, audioEnc, audioOut, audioOutIdx)) {
+			if (!writePacket(outPacket, audioEnc.time_base(), audioOut, audioOutIdx)) {
 				return false;
 			}
 		}
@@ -921,7 +972,7 @@ public class Session implements AutoCloseable {
 					return;
 				}
 				try {
-					writePacket(outPacket, audioEnc, audioOut, audioOutIdx);
+					writePacket(outPacket, audioEnc.time_base(), audioOut, audioOutIdx);
 				} catch (final Exception ignored) {
 					//
 				}
@@ -933,10 +984,10 @@ public class Session implements AutoCloseable {
 
 	private boolean writePacket(
 			final AVPacket packet,
-			final AVCodecContext enc,
+			final AVRational inTimeBase,
 			final AVStream outStream,
 			final int outIdx) {
-		av_packet_rescale_ts(packet, enc.time_base(), outStream.time_base());
+		av_packet_rescale_ts(packet, inTimeBase, outStream.time_base());
 		packet.stream_index(outIdx);
 		packet.pos(-1);
 		if (packet.dts() != AV_NOPTS_VALUE) {
